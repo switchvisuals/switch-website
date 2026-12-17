@@ -222,3 +222,12 @@ a.btn-sm{display:inline-flex;align-items:center;text-decoration:none;color:var(-
 .sub-row:first-of-type{border-top:0}
 .sub-row .nd-info b{word-break:break-all}
 .err-text{color:var(--red)}
+
+/* review workflow */
+.badges{display:flex;flex-wrap:wrap;gap:6px}
+.badge.rev{background:#e4ecfa;color:#22467a}
+.badge.ret{background:#fbe7e5;color:var(--red)}
+.nd-note{margin:6px 0 0;padding:8px 10px;background:#fff6e0;border-left:3px solid #d89b16;border-radius:4px;font-size:14px;color:var(--ink)}
+.nd-note .link{margin-left:8px}
+.ed-head .nd-note{margin-top:10px}
+.btn-sm.go{background:var(--ink);color:#fff;border-color:var(--ink)}

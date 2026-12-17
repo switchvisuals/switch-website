@@ -178,8 +178,8 @@
     visiblePages().forEach(function (p) {
       var d = p.key === 'newsdesk' ? draftDirty() : isDirty(p.key);
       nav.appendChild(h('button', { type: 'button', class: 'nav-item' + (p.key === state.current ? ' on' : ''), 'aria-current': p.key === state.current ? 'page' : null, onclick: function () { open(p.key); } },
-        [h('span', { text: p.label }), d ? h('span', { class: 'dot', title: 'Unsaved changes', 'aria-label': 'unsaved changes' }) : null]));
-      sel.appendChild(h('option', { value: p.key, selected: p.key === state.current, text: p.label + (d ? ' •' : '') }));
+        [h('span', { text: navLabel(p) }), d ? h('span', { class: 'dot', title: 'Unsaved changes', 'aria-label': 'unsaved changes' }) : null]));
+      sel.appendChild(h('option', { value: p.key, selected: p.key === state.current, text: navLabel(p) + (d ? ' •' : '') }));
     });
   }
   $('#page-select').addEventListener('change', function (e) { open(e.target.value); });
@@ -449,7 +449,7 @@
       if (has && !dot) b.appendChild(h('span', { class: 'dot', title: 'Unsaved changes', 'aria-label': 'unsaved changes' }));
       if (!has && dot) dot.remove();
     });
-    Array.prototype.forEach.call($('#page-select').options, function (o, i) { var k = vp[i].key; o.textContent = vp[i].label + ((k === 'newsdesk' ? draftDirty() : dirty.indexOf(k) >= 0) ? ' •' : ''); });
+    Array.prototype.forEach.call($('#page-select').options, function (o, i) { var k = vp[i].key; o.textContent = navLabel(vp[i]) + ((k === 'newsdesk' ? draftDirty() : dirty.indexOf(k) >= 0) ? ' •' : ''); });
   }
   function updateStatus() {
     var d = dirtyKeys();
@@ -667,12 +667,15 @@
       images: [{ url: '', caption: '', ratio: null }, { url: '', caption: '', ratio: null }, { url: '', caption: '', ratio: null }],
       links: [{ label: '', url: '' }, { label: '', url: '' }, { label: '', url: '' }] };
   }
-  function draftFrom(a) {
-    var d = blankDraft();
-    ['kicker', 'title', 'dek', 'byline', 'body', 'seo_title', 'seo_description'].forEach(function (k) { d[k] = a[k] || ''; });
-    if (stateOf(a) === 'scheduled') { d.when = 'schedule'; d.publish_local = toLocalInput(a.published_at); }
-    (a.images || []).slice(0, 3).forEach(function (im, i) { d.images[i] = { url: im.url || '', caption: im.caption || '', ratio: im.ratio || null }; });
-    (a.links || []).slice(0, 3).forEach(function (l, i) { d.links[i] = { label: l.label || '', url: l.url || '' }; });
+  function draftFrom(a, usePending) {
+    var d = blankDraft(), pend = usePending && a.pending ? a.pending : null, src = pend ? pend.content : a;
+    ['kicker', 'title', 'dek', 'byline', 'body', 'seo_title', 'seo_description'].forEach(function (k) { d[k] = src[k] || ''; });
+    var st = stateOf(a), t = null;
+    if (st === 'scheduled') t = (pend && pend.publish_at) || a.published_at;
+    if (st === 'review' || st === 'returned') t = a.requested_publish_at;
+    if (t) { d.when = 'schedule'; d.publish_local = toLocalInput(t); }
+    (src.images || []).slice(0, 3).forEach(function (im, i) { d.images[i] = { url: im.url || '', caption: im.caption || '', ratio: im.ratio || null }; });
+    (src.links || []).slice(0, 3).forEach(function (l, i) { d.links[i] = { label: l.label || '', url: l.url || '' }; });
     return d;
   }
   function payload(d) {
@@ -683,7 +686,18 @@
   }
   function draftDirty() { return news.mode === 'form' && news.draft && stable(news.draft) !== news.savedDraft; }
   function isSuper() { return state.role === 'super'; }
-  function stateOf(a) { return a.status === 'hidden' ? 'hidden' : Date.parse(a.published_at) > Date.now() ? 'scheduled' : 'live'; }
+  function stateOf(a) {
+    if (a.status === 'hidden' || a.status === 'review' || a.status === 'returned') return a.status;
+    return Date.parse(a.published_at) > Date.now() ? 'scheduled' : 'live';
+  }
+  function isApproved(a) { var st = stateOf(a); return st === 'live' || st === 'scheduled'; }
+  // waiting for the super admin: a new article, or changes to an approved one
+  function waiting(a) { return stateOf(a) === 'review' || (isApproved(a) && !!a.pending); }
+  function navLabel(p) {
+    if (p.key !== 'newsdesk' || !isSuper()) return p.label;
+    var n = (news.list || []).filter(waiting).length;
+    return n ? p.label + ' (' + n + ' to approve)' : p.label;
+  }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   // <input type=datetime-local> works in the device's own time (Lagos for the team)
   function toLocalInput(iso) {
@@ -696,9 +710,13 @@
   }
 
   function loadArticles() {
-    return api('/rest/v1/site_articles?select=*&order=published_at.desc')
-      .then(function (r) { return r.ok ? r.json() : []; })
-      .then(function (rows) { news.list = rows; })
+    function get(path) { return api(path).then(function (r) { return r.ok ? r.json() : []; }); }
+    return Promise.all([get('/rest/v1/site_articles?select=*&order=published_at.desc'), get('/rest/v1/site_article_pending?select=*')])
+      .then(function (res) {
+        var pend = {}; (res[1] || []).forEach(function (x) { pend[x.article_id] = x; });
+        news.list = (res[0] || []).map(function (a) { a.pending = pend[a.id] || null; return a; });
+        if (state.role) renderNav();
+      })
       .catch(function () { news.list = news.list || []; });
   }
   function rpc(name, body) {
@@ -722,56 +740,89 @@
   }
 
   function renderArticleList(root) {
-    var live = news.list.filter(function (a) { return stateOf(a) === 'live'; });
-    var sched = news.list.filter(function (a) { return stateOf(a) === 'scheduled'; }).sort(function (x, y) { return Date.parse(x.published_at) - Date.parse(y.published_at); });
-    var hidden = news.list.filter(function (a) { return a.status === 'hidden'; });
+    var by = function (st) { return news.list.filter(function (a) { return stateOf(a) === st; }); };
+    var live = by('live'), hidden = by('hidden'), returned = by('returned');
+    var sched = by('scheduled').sort(function (x, y) { return Date.parse(x.published_at) - Date.parse(y.published_at); });
+    var waitingList = news.list.filter(waiting).sort(function (x, y) { return Date.parse(x.submitted_at || (x.pending && x.pending.at) || 0) - Date.parse(y.submitted_at || (y.pending && y.pending.at) || 0); });
     root.appendChild(h('div', { class: 'ed-head' }, [
       h('h1', { text: 'News desk' }),
       h('p', { class: 'muted', text: isSuper()
-        ? 'Publish, schedule, edit, hide and delete articles. The newest live article leads the News page; the next three go in the carousel.'
-        : 'Publish or schedule articles, edit them, or hide one to take it off the website. Hidden articles wait for the super admin to delete them.' }),
+        ? 'Articles from writers wait here for your approval before they go on the website. Your own articles publish straight away. The newest live article leads the News page; the next three go in the carousel.'
+        : 'Write articles and submit them for review. KG approves them before they go on the website, and also approves any changes to published articles. You can hide an article to take it off the website.' }),
       h('div', { class: 'nd-actions' }, [
         h('button', { type: 'button', class: 'btn-primary', onclick: function () { startArticle(null); } }, ['+ Write a new article']),
         h('a', { class: 'btn-ghost sm dark', href: '/news/', target: '_blank', rel: 'noopener' }, ['View News page'])
       ]),
       h('div', { class: 'ed-actions' }, [h('button', { type: 'button', class: 'btn-ghost sm', onclick: function () { passwordDialog(false); } }, ['Change password']), h('button', { type: 'button', class: 'btn-ghost sm', onclick: signOut }, ['Sign out'])])
     ]));
+    if (isSuper()) {
+      root.appendChild(listBlock('Waiting for your approval', waitingList, 'Nothing waiting. You\'re all caught up.', 'wait'));
+      if (returned.length) root.appendChild(listBlock('Sent back to the writer', returned, ''));
+    } else {
+      if (returned.length) root.appendChild(listBlock('Sent back to you: please make the changes and resubmit', returned, ''));
+      var mine = by('review');
+      if (mine.length) root.appendChild(listBlock('Waiting for approval', mine, ''));
+    }
     if (sched.length) root.appendChild(listBlock('Scheduled', sched, ''));
     root.appendChild(listBlock('Live on the website', live, 'No articles yet. Write the first one.'));
     if (hidden.length || isSuper()) root.appendChild(listBlock(isSuper() ? 'Hidden, waiting for you to delete or bring back' : 'Hidden, waiting for deletion', hidden, 'Nothing hidden.'));
   }
 
-  function listBlock(title, rows, emptyText) {
+  var BADGES = { live: ['live', 'Live'], scheduled: ['sched', 'Scheduled'], hidden: ['hid', 'Hidden'], review: ['rev', 'Waiting for approval'], returned: ['ret', 'Sent back'] };
+  function listBlock(title, rows, emptyText, kind) {
     var box = h('section', { class: 'sec' }, [h('div', { class: 'sec-head' }, [h('h2', { text: title + ' (' + rows.length + ')' })])]);
     if (!rows.length) { box.appendChild(h('p', { class: 'muted', text: emptyText })); return box; }
     rows.forEach(function (a) {
       var im = (a.images || [])[0];
-      var acts = [];
-      var st = stateOf(a);
-      if (st === 'live') {
+      var acts = [], st = stateOf(a), sup = isSuper();
+      var btn = function (label, fn, cls) { acts.push(h('button', { type: 'button', class: 'btn-sm' + (cls ? ' ' + cls : ''), onclick: fn }, [label])); };
+      if (kind === 'wait') {
+        btn(st === 'review' ? 'Review' : 'Review changes', function () { startArticle(a, true); }, 'go');
+        if (st !== 'review') acts.push(h('a', { class: 'btn-sm', href: articlePath(a), target: '_blank', rel: 'noopener' }, ['View live version']));
+      } else if (st === 'review' || st === 'returned') {
+        if (sup) btn('Review', function () { startArticle(a, true); });
+        else btn(st === 'returned' ? 'Make changes' : 'Edit', function () { startArticle(a); });
+        btn(sup ? 'Hide' : 'Withdraw', function () { act('hide', a); }, 'warn');
+      } else if (st === 'live') {
         acts.push(h('a', { class: 'btn-sm', href: articlePath(a), target: '_blank', rel: 'noopener' }, ['View']));
-        acts.push(h('button', { type: 'button', class: 'btn-sm', onclick: function () { startArticle(a); } }, ['Edit']));
-        acts.push(h('button', { type: 'button', class: 'btn-sm warn', onclick: function () { act('hide', a); } }, ['Hide']));
+        btn(!sup && a.pending ? 'Edit your changes' : 'Edit', function () { startArticle(a); });
+        btn('Hide', function () { act('hide', a); }, 'warn');
       } else if (st === 'scheduled') {
-        acts.push(h('button', { type: 'button', class: 'btn-sm', onclick: function () { startArticle(a); } }, ['Edit or reschedule']));
-        acts.push(h('button', { type: 'button', class: 'btn-sm', onclick: function () { act('publishnow', a); } }, ['Publish now']));
-        acts.push(h('button', { type: 'button', class: 'btn-sm warn', onclick: function () { act('hide', a); } }, ['Hide']));
-      } else if (isSuper()) {
-        acts.push(h('button', { type: 'button', class: 'btn-sm', onclick: function () { act('unhide', a); } }, ['Bring back']));
-        acts.push(h('button', { type: 'button', class: 'btn-sm danger', onclick: function () { act('delete', a); } }, ['Delete for good']));
+        btn(!sup && a.pending ? 'Edit your changes' : 'Edit or reschedule', function () { startArticle(a); });
+        if (sup) btn('Publish now', function () { act('publishnow', a); });
+        btn('Hide', function () { act('hide', a); }, 'warn');
+      } else if (sup) {
+        btn('Bring back', function () { act('unhide', a); });
+        btn('Delete for good', function () { act('delete', a); }, 'danger');
+      }
+      var when = st === 'scheduled' ? 'Goes live ' + whenText(a.published_at)
+        : (st === 'review' || st === 'returned') ? 'Sent ' + fmtDate(a.submitted_at || a.created_at) + (a.requested_publish_at ? ' · asks to go live ' + whenText(a.requested_publish_at) : '')
+        : fmtDate(a.published_at);
+      var info = [
+        h('b', { text: a.pending && (kind === 'wait' || !sup) ? (a.pending.content.title || a.title) : a.title }),
+        h('span', { class: 'muted small', text: when + (a.created_by_email ? ' · by ' + a.created_by_email : '') +
+          (a.status === 'hidden' && a.hidden_by_email ? ' · hidden by ' + a.hidden_by_email : '') }),
+        h('span', { class: 'badges' }, [
+          h('span', { class: 'badge ' + BADGES[st][0], text: BADGES[st][1] }),
+          a.pending && isApproved(a) ? h('span', { class: 'badge rev', text: 'Changes waiting for approval' + (sup && a.pending.by_email ? ' · from ' + a.pending.by_email : '') }) : null
+        ])
+      ];
+      if (a.review_note && (st === 'returned' || isApproved(a))) {
+        var noteKids = [h('b', { text: st === 'returned' ? 'Note from KG: ' : 'Changes not approved: ' }), document.createTextNode(a.review_note)];
+        if (isApproved(a) && !sup) noteKids.push(h('button', { type: 'button', class: 'link', onclick: function () { dismissNote(a); } }, ['Dismiss']));
+        info.push(h('p', { class: 'nd-note' }, noteKids));
       }
       box.appendChild(h('div', { class: 'nd-row' }, [
         im ? h('img', { class: 'nd-thumb', src: im.url, alt: '' }) : h('span', { class: 'nd-thumb empty' }),
-        h('div', { class: 'nd-info' }, [
-          h('b', { text: a.title }),
-          h('span', { class: 'muted small', text: (st === 'scheduled' ? 'Goes live ' + whenText(a.published_at) : fmtDate(a.published_at)) + (a.created_by_email ? ' · by ' + a.created_by_email : '') +
-            (a.status === 'hidden' && a.hidden_by_email ? ' · hidden by ' + a.hidden_by_email : '') }),
-          h('span', { class: 'badge ' + ({ live: 'live', scheduled: 'sched', hidden: 'hid' }[st]), text: { live: 'Live', scheduled: 'Scheduled', hidden: 'Hidden' }[st] })
-        ]),
+        h('div', { class: 'nd-info' }, info),
         h('div', { class: 'nd-btns' }, acts)
       ]));
     });
     return box;
+  }
+  function dismissNote(a) {
+    rpc('news_dismiss_note', { p_id: a.id }).then(loadArticles).then(function () { openNewsDesk('list'); })
+      .catch(function (err) { toast('Couldn\'t do that: ' + err.message, 'error'); });
   }
 
   function act(kind, a) {
@@ -784,21 +835,24 @@
       return;
     }
     var q = {
-      hide: 'Hide "' + a.title + '"?\n\nIt comes off the website straight away. ' + (isSuper() ? 'You can bring it back or delete it later.' : 'Only the super admin can delete it for good or bring it back.'),
+      hide: (stateOf(a) === 'review' || stateOf(a) === 'returned')
+        ? (isSuper() ? 'Hide "' + a.title + '"? It won\'t be published. You can bring it back or delete it later.' : 'Withdraw "' + a.title + '"? It won\'t be published, and KG can delete it.')
+        : 'Hide "' + a.title + '"?\n\nIt comes off the website straight away. ' + (isSuper() ? 'You can bring it back or delete it later.' : 'Only the super admin can delete it for good or bring it back.'),
       unhide: 'Put "' + a.title + '" back on the website?',
       'delete': 'Delete "' + a.title + '" for good?\n\nThis can\'t be undone.'
     }[kind];
     if (!confirm(q)) return;
     rpc('news_' + kind, { p_id: a.id }).then(function () {
-      toast({ hide: 'Hidden. It\'s off the website.', unhide: 'It\'s back on the website.', 'delete': 'Deleted for good.' }[kind], 'ok');
+      toast({ hide: 'Hidden. It\'s off the website.', unhide: a.approved_at ? 'It\'s back on the website.' : 'Brought back. It\'s waiting for your approval again.', 'delete': 'Deleted for good.' }[kind], 'ok');
       return loadArticles();
     }).then(function () { openNewsDesk('list'); sendPreview(); })
       .catch(function (err) { toast('Couldn\'t do that: ' + err.message, 'error'); });
   }
 
-  function startArticle(a) {
+  function startArticle(a, review) {
     news.editingId = a ? a.id : null;
-    if (a) news.draft = draftFrom(a);
+    news.reviewing = !!(a && review && isSuper());
+    if (a) news.draft = draftFrom(a, !!a.pending && (news.reviewing || !isSuper()));
     else {
       var saved = null;
       try { saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) {}
@@ -827,8 +881,10 @@
         if (draftDirty() && editing && !confirm('Leave without saving your edits?')) return;
         news.draft = null; openNewsDesk('list');
       } }, ['← All articles']),
-      h('h1', { text: editing ? 'Edit article' : 'New article' }),
-      h('p', { class: 'muted', text: editing ? 'The preview shows your changes. They go live when you press Save changes.' : 'The preview shows exactly how it will look. Your draft is kept on this device until you publish or schedule it.' })
+      h('h1', { text: formTitle() }),
+      h('p', { class: 'muted', text: formIntro() }),
+      news.editing && news.editing.review_note && (stateOf(news.editing) === 'returned' || isApproved(news.editing))
+        ? h('p', { class: 'nd-note' }, [h('b', { text: stateOf(news.editing) === 'returned' ? 'Note from KG: ' : 'Last changes not approved: ' }), document.createTextNode(news.editing.review_note)]) : null
     ]));
     function section(title, hint, fields) {
       var body = h('div', { class: 'sec-body' });
@@ -899,11 +955,14 @@
       h('div', { class: 'snip', 'aria-label': 'How it may look on Google' }, [h('span', { class: 'snip-k', text: 'Google preview' }), snipU, snipT, snipD])];
     root.appendChild(section('Search and sharing (SEO)', 'How this article shows on Google and when its link is shared. Each article also gets its own page link, publish date and structured data for Google News.', seoFields));
     // when it goes live
-    var released = editing && news.editing && stateOf(news.editing) !== 'scheduled';
+    var released = editing && news.editing && stateOf(news.editing) === 'live';
+    var unapproved = !news.editing || !isApproved(news.editing);
+    var writerSched = writerMode() && editing && stateOf(news.editing) === 'scheduled';
     var whenBody;
     if (released) {
       whenBody = [h('p', { class: 'muted', text: 'Live since ' + whenText(news.editing.published_at) + '. The date of a published article stays as it is.' })];
     } else {
+      if (writerSched) d.when = 'schedule';
       var dt = h('input', { type: 'datetime-local', id: 'nd-when', min: toLocalInput(new Date(Date.now() + 60000).toISOString()) });
       dt.value = d.publish_local || '';
       var rNow = h('input', { type: 'radio', name: 'nd-when', value: 'now' }), rLater = h('input', { type: 'radio', name: 'nd-when', value: 'schedule' });
@@ -916,23 +975,48 @@
       }
       rNow.addEventListener('change', syncWhen); rLater.addEventListener('change', syncWhen);
       dt.addEventListener('input', function () { d.publish_local = dt.value; setGoLabel(); draftChanged(); });
+      var nowText = writerMode() ? 'As soon as KG approves it' : news.reviewing ? 'As soon as I approve it' : editing && !unapproved ? 'Publish now' : 'Publish as soon as I press the button';
+      var laterText = writerMode() ? (writerSched ? 'Keep it scheduled (you can change the time)' : 'At a set date and time (after approval)') : editing && !unapproved ? 'Keep it scheduled' : 'Schedule for later';
       whenBody = [h('div', { class: 'radios' }, [
-        h('label', { class: 'radio' }, [rNow, h('span', { text: editing ? 'Publish now' : 'Publish as soon as I press the button' })]),
-        h('label', { class: 'radio' }, [rLater, h('span', { text: editing ? 'Keep it scheduled' : 'Schedule for later' })])
+        writerSched ? null : h('label', { class: 'radio' }, [rNow, h('span', { text: nowText })]),
+        h('label', { class: 'radio' }, [rLater, h('span', { text: laterText })])
       ]), dtWrap];
     }
     root.appendChild(section('When it goes live', null, whenBody));
     var go = h('button', { type: 'button', class: 'btn-primary', id: 'nd-publish', onclick: publish });
     function setGoLabel() {
-      go.textContent = editing ? (released || d.when === 'schedule' ? 'Save changes' : 'Save and publish now') : (d.when === 'schedule' ? 'Schedule article' : 'Publish article');
+      if (news.reviewing) go.textContent = released ? 'Approve changes' : d.when === 'schedule' ? 'Approve and schedule' : 'Approve and publish';
+      else if (writerMode()) go.textContent = !editing ? 'Submit for review' : isApproved(news.editing) ? 'Submit changes for review' : 'Resubmit for review';
+      else go.textContent = editing ? (released || d.when === 'schedule' ? 'Save changes' : 'Save and publish now') : (d.when === 'schedule' ? 'Schedule article' : 'Publish article');
     }
     setGoLabel();
-    root.appendChild(h('div', { class: 'nd-actions end' }, [go,
+    var sendBack = news.reviewing ? h('button', { type: 'button', class: 'btn-sm danger', onclick: sendBackArticle }, [news.editing && isApproved(news.editing) ? 'Don\'t approve changes' : 'Send back to writer']) : null;
+    root.appendChild(h('div', { class: 'nd-actions end' }, [go, sendBack,
       h('button', { type: 'button', class: 'btn-ghost sm dark', onclick: function () {
         if (!editing && (d.title || d.body) && !confirm('Throw away this draft?')) return;
         if (!editing) { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
         news.draft = null; openNewsDesk('list');
       } }, [editing ? 'Cancel' : 'Discard draft'])]));
+  }
+
+  function writerMode() { return !isSuper(); }
+  function formTitle() {
+    var a = news.editing;
+    if (news.reviewing) return a && isApproved(a) ? 'Review changes' : 'Review article';
+    if (!a) return 'New article';
+    return stateOf(a) === 'returned' ? 'Make changes and resubmit' : 'Edit article';
+  }
+  function formIntro() {
+    var a = news.editing;
+    if (news.reviewing) return a && isApproved(a)
+      ? 'These are the changes ' + ((a.pending && a.pending.by_email) || 'the writer') + ' wants to make. The live article stays as it is until you approve. You can adjust anything before approving.'
+      : 'Check the article in the preview. You can fix anything yourself before approving, or send it back with a note.';
+    if (writerMode()) {
+      if (!a) return 'The preview shows exactly how it will look. When you submit, KG reviews it before it goes on the website. Your draft is kept on this device until you submit.';
+      if (isApproved(a)) return 'Your changes go to KG for approval. The article on the website stays as it is until they\'re approved.';
+      return 'The preview shows your changes. Resubmit and KG will review it again.';
+    }
+    return a ? 'The preview shows your changes. They go live when you press Save changes.' : 'The preview shows exactly how it will look. Your draft is kept on this device until you publish or schedule it.';
   }
 
   function articleToolbar(ta) {
@@ -972,36 +1056,59 @@
     if (!p.body.trim()) { toast('Add the article text first.', 'error'); return; }
     var badLink = p.links.filter(function (l) { return !/^https?:\/\/\S+$/i.test(l.url); })[0];
     if (badLink) { toast('Links must start with https:// (' + badLink.url + ')', 'error'); return; }
-    var released = editing && news.editing && stateOf(news.editing) !== 'scheduled';
+    var released = editing && news.editing && stateOf(news.editing) === 'live';
+    var writer = writerMode(), reviewing = news.reviewing;
     var when = null;
     if (!released) {
-      if (d.when === 'schedule') {
+      if (d.when === 'schedule' || (writer && editing && stateOf(news.editing) === 'scheduled')) {
         var t = d.publish_local ? new Date(d.publish_local) : null;
         if (!t || isNaN(t)) { toast('Pick the date and time it should go live.', 'error'); return; }
         if (t.getTime() < Date.now() + 60000) { toast('Pick a time in the future, or choose Publish now.', 'error'); return; }
         when = t;
         p.publish_at = t.toISOString();
-      } else if (editing) p.publish_at = new Date().toISOString();
+      } else if (editing || reviewing) p.publish_at = new Date().toISOString();
     }
-    var msg = when ? 'Schedule "' + p.title + '" to go live ' + whenText(when.toISOString()) + '?' :
+    var msg;
+    if (writer) msg = !editing ? 'Submit "' + p.title + '" to KG for review?' + (when ? ' You asked for it to go live ' + whenText(when.toISOString()) + '.' : '') : null;
+    else if (reviewing) msg = released ? 'Approve these changes? They go live straight away.' : when ? 'Approve "' + p.title + '" and schedule it for ' + whenText(when.toISOString()) + '?' : 'Approve "' + p.title + '" and publish it now?';
+    else msg = when ? 'Schedule "' + p.title + '" to go live ' + whenText(when.toISOString()) + '?' :
       (!released ? 'Publish "' + p.title + '" now? It goes live on the News page straight away.' : null);
     if (msg && !confirm(msg)) return;
     var label0 = $('#nd-publish').textContent;
     var btn = $('#nd-publish'); btn.disabled = true; btn.textContent = 'Saving…';
-    (editing ? rpc('news_update', { p_id: news.editingId, p: p }) : rpc('news_create', { p: p }))
+    var wasApproved = editing && isApproved(news.editing);
+    (reviewing ? rpc('news_approve', { p_id: news.editingId, p: p }) : editing ? rpc('news_update', { p_id: news.editingId, p: p }) : rpc('news_create', { p: p }))
       .then(function (row) {
         if (!editing) { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
-        news.draft = null; news.editingId = null;
+        news.draft = null; news.editingId = null; news.reviewing = false;
+        if (writer) {
+          toast(wasApproved ? 'Changes sent to KG for approval. The live article stays as it is until then.' : 'Sent to KG for review. You\'ll see it under "Waiting for approval".', 'ok');
+          return loadArticles();
+        }
         var live = Date.parse(row.published_at) <= Date.now() + 5000;
-        toast(live ? (editing ? 'Saved. ' : 'Published. ') + 'It\'s live at ' + location.host + '/news/' + row.slug + '/' :
-          'Scheduled. It goes live ' + whenText(row.published_at) + ' at ' + location.host + '/news/' + row.slug + '/', 'ok');
+        toast((reviewing ? 'Approved. ' : '') + (live ? (editing ? 'Saved. ' : 'Published. ') + 'It\'s live at ' + location.host + '/news/' + row.slug + '/' :
+          'Scheduled. It goes live ' + whenText(row.published_at) + ' at ' + location.host + '/news/' + row.slug + '/'), 'ok');
         return loadArticles();
       })
       .then(function () { openNewsDesk('list'); })
       .catch(function (err) {
-        toast((editing ? 'Not saved: ' : 'Not published: ') + err.message, 'error');
+        toast((reviewing ? 'Not approved: ' : writer ? 'Not sent: ' : editing ? 'Not saved: ' : 'Not published: ') + err.message, 'error');
         btn.disabled = false; btn.textContent = label0;
       });
+  }
+
+  function sendBackArticle() {
+    var a = news.editing; if (!a) return;
+    var changes = isApproved(a);
+    var note = prompt(changes ? 'Why aren\'t these changes approved? The writer sees this note. The live article stays as it is.' : 'Note to the writer: what should they change?');
+    if (note == null) return;
+    if (!note.trim()) { toast('Add a short note so the writer knows what to change.', 'error'); return; }
+    rpc('news_return', { p_id: a.id, p_note: note.trim() }).then(function () {
+      toast(changes ? 'Changes not approved. The writer will see your note.' : 'Sent back to the writer with your note.', 'ok');
+      news.draft = null; news.editingId = null; news.reviewing = false;
+      return loadArticles();
+    }).then(function () { openNewsDesk('list'); })
+      .catch(function (err) { toast('Couldn\'t do that: ' + err.message, 'error'); });
   }
 
   function previewArticles() {
