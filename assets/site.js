@@ -1,0 +1,214 @@
+(function () {
+  'use strict';
+  var doc = document, html = doc.documentElement, body = doc.body;
+  var page = body.getAttribute('data-page');
+  var baked = html.getAttribute('data-cv');
+  var shown = baked;
+  var CACHE = 'sv-content-v1';
+  var cfg = window.SV_CONFIG || {};
+  var preview = /[?&]sv-preview=1/.test(location.search) && window.parent !== window;
+  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* ---------- menu (delegated, survives re-renders) ---------- */
+  function setOpen(o) {
+    var btn = doc.getElementById('menu-btn'), menu = doc.getElementById('menu');
+    if (!btn || !menu) return;
+    body.classList.toggle('menu-open', o);
+    btn.setAttribute('aria-expanded', o);
+    btn.setAttribute('aria-label', o ? 'Close menu' : 'Open menu');
+    menu.setAttribute('aria-hidden', !o);
+  }
+  var pausedUntil = 0;
+  doc.addEventListener('click', function (e) {
+    if (e.target.closest('#menu-btn')) { setOpen(!body.classList.contains('menu-open')); return; }
+    if (e.target.closest('#menu a')) setOpen(false);
+    var cb = e.target.closest('[data-car]');
+    if (cb) { pausedUntil = Date.now() + 15000; slide(cb.closest('.car-sec').querySelector('.car-track'), Number(cb.getAttribute('data-car'))); return; }
+    var sh = e.target.closest('[data-share]');
+    if (sh) { share(sh.getAttribute('data-share'), sh.getAttribute('data-title')); return; }
+    if (preview) {
+      var a = e.target.closest('a');
+      if (a) { e.preventDefault(); }
+    }
+  });
+  doc.addEventListener('keydown', function (e) { if (e.key === 'Escape') setOpen(false); });
+  doc.addEventListener('touchstart', function (e) { if (e.target.closest('.car-track')) pausedUntil = Date.now() + 15000; }, { passive: true });
+  if (preview) doc.addEventListener('submit', function (e) { e.preventDefault(); });
+
+  /* ---------- newsletter sign-up ---------- */
+  var EMAIL_RE = /^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/;
+  doc.addEventListener('submit', function (e) {
+    var form = e.target.closest && e.target.closest('[data-newsletter]');
+    if (!form) return;
+    e.preventDefault();
+    if (preview || form.classList.contains('is-busy')) return;
+    var input = form.querySelector('input[type=email]'), btn = form.querySelector('button'), msg = form.querySelector('.ns-msg');
+    var email = (input.value || '').trim();
+    function say(text, state) {
+      form.classList.remove('is-error', 'is-done'); if (state) form.classList.add(state);
+      msg.textContent = text;
+    }
+    if (form.querySelector('.ns-hp').value) { say('Thanks! You\'re on the list.', 'is-done'); input.value = ''; return; }
+    if (!EMAIL_RE.test(email) || email.length > 254) { say('Please enter a valid email address.', 'is-error'); input.focus(); return; }
+    if (!cfg.supabaseUrl) { say('Sign-up isn\'t available right now. Please try again later.', 'is-error'); return; }
+    form.classList.add('is-busy'); btn.disabled = true;
+    fetch(cfg.supabaseUrl + '/rest/v1/rpc/site_subscribe', {
+      method: 'POST',
+      headers: { apikey: cfg.supabaseKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_email: email, p_source: location.pathname })
+    }).then(function (r) {
+      if (r.ok) { say('Thanks! You\'re on the list.', 'is-done'); input.value = ''; return; }
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        say(j && j.message && r.status < 500 ? j.message : 'Something went wrong. Please try again.', 'is-error');
+      });
+    }).catch(function () {
+      say('Couldn\'t connect. Check your internet and try again.', 'is-error');
+    }).then(function () { form.classList.remove('is-busy'); btn.disabled = false; });
+  });
+
+  /* ---------- carousel ---------- */
+  function slide(track, dir) {
+    if (!track) return;
+    var card = track.querySelector('.car-card');
+    if (!card) return;
+    var step = card.getBoundingClientRect().width + parseFloat(getComputedStyle(track).columnGap || 20);
+    var max = track.scrollWidth - track.clientWidth - 2;
+    if (dir > 0 && track.scrollLeft >= max) track.scrollTo({ left: 0 });
+    else if (dir < 0 && track.scrollLeft <= 2) track.scrollTo({ left: track.scrollWidth });
+    else track.scrollBy({ left: dir * step });
+  }
+  if (!reduceMotion && !preview) {
+    setInterval(function () {
+      if (doc.hidden || Date.now() < pausedUntil) return;
+      doc.querySelectorAll('.car-track[data-autoplay]').forEach(function (t) {
+        if (t.matches(':hover') || t.contains(doc.activeElement) || t.scrollWidth <= t.clientWidth + 4) return;
+        slide(t, 1);
+      });
+    }, 5500);
+  }
+
+  /* ---------- share an article ---------- */
+  function toast(msg) {
+    var t = doc.createElement('div'); t.className = 'share-toast'; t.setAttribute('role', 'status'); t.textContent = msg;
+    body.appendChild(t); setTimeout(function () { t.remove(); }, 2500);
+  }
+  function share(path, title) {
+    var url = location.origin + path;
+    if (navigator.share) { navigator.share({ title: title, url: url }).catch(function () {}); return; }
+    if (navigator.clipboard) navigator.clipboard.writeText(url).then(function () { toast('Link copied'); }, function () { prompt('Copy this link:', url); });
+    else prompt('Copy this link:', url);
+  }
+
+  function setMeta(attr, key, val) {
+    var el = doc.querySelector('meta[' + attr + '="' + key + '"]');
+    if (!el) { el = doc.createElement('meta'); el.setAttribute(attr, key); doc.head.appendChild(el); }
+    el.setAttribute('content', val || '');
+  }
+
+  /* ---------- live content ---------- */
+  function reveal() { html.classList.remove('cms-wait'); }
+
+  function apply(content) {
+    if (!window.SV || !content || !content.global) return;
+    var v = SV.versionOf(page, content);
+    if (v === shown) return;
+    var app = doc.getElementById('app');
+    if (!app) return;
+    var y = window.scrollY;
+    app.innerHTML = SV.renderApp(page, content);
+    shown = v;
+    var s = SV.seo(page, content);
+    doc.title = s.title;
+    var m = doc.querySelector('meta[name="description"]');
+    if (m) m.setAttribute('content', s.description);
+    if (s.url) {
+      setMeta('property', 'og:title', s.title); setMeta('property', 'og:description', s.description);
+      setMeta('property', 'og:url', s.url); setMeta('property', 'og:image', s.image); setMeta('property', 'og:type', 'article');
+      setMeta('name', 'twitter:card', 'summary_large_image');
+      var c = doc.querySelector('link[rel="canonical"]');
+      if (!c) { c = doc.createElement('link'); c.rel = 'canonical'; doc.head.appendChild(c); }
+      c.href = s.url;
+      var ld = doc.getElementById('ld-article');
+      if (!ld) { ld = doc.createElement('script'); ld.type = 'application/ld+json'; ld.id = 'ld-article'; doc.head.appendChild(ld); }
+      ld.textContent = s.jsonld;
+    }
+    if (location.hash) { var t = doc.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
+    else if (y) window.scrollTo(0, y);
+  }
+
+  if (preview) {
+    reveal();
+    window.addEventListener('message', function (e) {
+      if (e.origin !== location.origin || !e.data || e.data.type !== 'sv-preview') return;
+      shown = null;
+      apply(e.data.content);
+      if (e.data.scrollTo) { var el = doc.querySelector(e.data.scrollTo); if (el) el.scrollIntoView({ block: 'start' }); }
+    });
+    window.parent.postMessage({ type: 'sv-ready', page: page }, location.origin);
+    return;
+  }
+
+  function lagosToday() {
+    try {
+      var p = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return p + 'T12:00:00Z';
+    } catch (e) { return new Date().toISOString().slice(0, 10) + 'T12:00:00Z'; }
+  }
+  var isNews = page === 'news' || page === 'article';
+  var slug = null;
+  if (page === 'article') {
+    var m1 = location.pathname.match(/^\/news\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/);
+    var m2 = location.search.match(/[?&]slug=([a-z0-9-]+)/);
+    slug = m1 && m1[1] !== 'article' ? m1[1] : (m2 ? m2[1] : null);
+  }
+
+  var cached = null;
+  try { cached = JSON.parse(localStorage.getItem(CACHE) || 'null'); } catch (e) { cached = null; }
+  if (cached && cached.content && page !== 'article') { apply(Object.assign({}, cached.content, { today: lagosToday() })); reveal(); }
+  var timer = setTimeout(reveal, 1000);
+
+  if (!cfg.supabaseUrl || !window.fetch) { reveal(); return; }
+  function get(path) {
+    return fetch(cfg.supabaseUrl + '/rest/v1/' + path, { headers: { apikey: cfg.supabaseKey, Accept: 'application/json' }, cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
+  }
+  var COLS = 'slug,title,dek,kicker,byline,seo_title,seo_description,body,images,links,published_at,updated_at';
+  function getFeed() {
+    return get('site_instagram?select=username,posts,fetched_at&id=eq.1').then(function (r) { return r[0] || { posts: [] }; });
+  }
+  var latest = null;
+  function store(content) {
+    latest = content;
+    var keep = Object.assign({}, content); delete keep.article; delete keep.today;
+    try { localStorage.setItem(CACHE, JSON.stringify({ t: Date.now(), content: keep })); } catch (e) {}
+    apply(content);
+  }
+  Promise.all([
+    get('site_content?select=key,data'),
+    isNews ? getFeed().catch(function () { return null; }) : null,
+    isNews ? get('site_articles?select=' + COLS + '&status=eq.published&order=published_at.desc&limit=40').catch(function () { return null; }) : null,
+    slug ? get('site_articles?select=' + COLS + '&status=eq.published&slug=eq.' + encodeURIComponent(slug) + '&limit=1').catch(function () { return null; }) : null
+  ]).then(function (res) {
+      var content = {};
+      res[0].forEach(function (row) { content[row.key] = row.data; });
+      if (!content.global) return;
+      if (res[1]) content.instagram = res[1];
+      else if (cached && cached.content && cached.content.instagram) content.instagram = cached.content.instagram;
+      if (res[2]) content.articles = res[2];
+      else if (cached && cached.content && cached.content.articles) content.articles = cached.content.articles;
+      if (page === 'article') content.article = res[3] && res[3][0] ? res[3][0] : null;
+      if (isNews) content.today = lagosToday();
+      store(content);
+      // the Instagram copy refreshes itself: if it's older than 4 hours, ask the server to update it
+      var ig = res[1];
+      var stale = ig && (!ig.fetched_at || Date.now() - Date.parse(ig.fetched_at) > 4 * 3600 * 1000);
+      if (isNews && stale && content.updates && content.updates.feed_url) {
+        fetch(cfg.supabaseUrl + '/functions/v1/instagram-sync', { method: 'POST', headers: { apikey: cfg.supabaseKey } })
+          .then(function (r) { return r.json(); })
+          .then(function (j) { if (j && j.ok && j.count) return getFeed().then(function (f) { store(Object.assign({}, latest, { instagram: f })); }); })
+          .catch(function () {});
+      }
+    })
+    .catch(function () { /* keep the built-in version */ })
+    .then(function () { clearTimeout(timer); reveal(); });
+})();

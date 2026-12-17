@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /contact/thanks/
+Disallow: /admin/
+
+Sitemap: https://switchvisualsproduction.com/sitemap.xml
