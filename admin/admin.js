@@ -986,7 +986,7 @@
     var go = h('button', { type: 'button', class: 'btn-primary', id: 'nd-publish', onclick: publish });
     function setGoLabel() {
       if (news.reviewing) go.textContent = released ? 'Approve changes' : d.when === 'schedule' ? 'Approve and schedule' : 'Approve and publish';
-      else if (writerMode()) go.textContent = !editing ? 'Submit for review' : isApproved(news.editing) ? 'Submit changes for review' : 'Resubmit for review';
+      else if (writerMode()) go.textContent = !editing ? 'Submit for review' : isApproved(news.editing) ? (news.editing.pending ? 'Update changes for review' : 'Save changes') : 'Resubmit for review';
       else go.textContent = editing ? (released || d.when === 'schedule' ? 'Save changes' : 'Save and publish now') : (d.when === 'schedule' ? 'Schedule article' : 'Publish article');
     }
     setGoLabel();
@@ -1013,7 +1013,9 @@
       : 'Check the article in the preview. You can fix anything yourself before approving, or send it back with a note.';
     if (writerMode()) {
       if (!a) return 'The preview shows exactly how it will look. When you submit, KG reviews it before it goes on the website. Your draft is kept on this device until you submit.';
-      if (isApproved(a)) return 'Your changes go to KG for approval. The article on the website stays as it is until they\'re approved.';
+      if (isApproved(a)) return a.pending
+        ? 'You have changes waiting for KG\'s approval. Edit them here; the article on the website stays as it is until they\'re approved.'
+        : 'Small fixes (typos, a few words) go live straight away. Bigger changes, or new pictures or links, go to KG for approval first, and the website keeps the current version until then.';
       return 'The preview shows your changes. Resubmit and KG will review it again.';
     }
     return a ? 'The preview shows your changes. They go live when you press Save changes.' : 'The preview shows exactly how it will look. Your draft is kept on this device until you publish or schedule it.';
@@ -1082,8 +1084,13 @@
         if (!editing) { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
         news.draft = null; news.editingId = null; news.reviewing = false;
         if (writer) {
-          toast(wasApproved ? 'Changes sent to KG for approval. The live article stays as it is until then.' : 'Sent to KG for review. You\'ll see it under "Waiting for approval".', 'ok');
-          return loadArticles();
+          var id = row && row.id;
+          return loadArticles().then(function () {
+            var now = news.list.filter(function (x) { return x.id === id; })[0];
+            if (!wasApproved) toast('Sent to KG for review. You\'ll see it under "Waiting for approval".', 'ok');
+            else if (now && now.pending) toast('That\'s more than a small fix, so it\'s gone to KG for approval. The live article stays as it is until then.', 'ok');
+            else toast('Fixed. It\'s live at ' + location.host + '/news/' + row.slug + '/', 'ok');
+          });
         }
         var live = Date.parse(row.published_at) <= Date.now() + 5000;
         toast((reviewing ? 'Approved. ' : '') + (live ? (editing ? 'Saved. ' : 'Published. ') + 'It\'s live at ' + location.host + '/news/' + row.slug + '/' :
