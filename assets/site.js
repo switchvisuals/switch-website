@@ -37,6 +37,27 @@
 
   /* ---------- newsletter sign-up ---------- */
   var EMAIL_RE = /^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/;
+  // Sends the address to Zoho Campaigns through a hidden form, the same way Zoho's own embed posts it.
+  function sendToZoho(email) {
+    var z = cfg.zoho; if (!z || !z.action) return;
+    try {
+      var frame = doc.getElementById('zc-signup-frame');
+      if (!frame) {
+        frame = doc.createElement('iframe'); frame.name = 'zc-signup-frame'; frame.id = 'zc-signup-frame';
+        frame.title = 'Mailing list'; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
+        frame.style.cssText = 'position:absolute;width:1px;height:1px;border:0;left:-9999px;top:0';
+        doc.body.appendChild(frame);
+      }
+      var f = doc.createElement('form');
+      f.method = 'POST'; f.action = z.action; f.target = 'zc-signup-frame'; f.style.display = 'none';
+      var fields = Object.assign({}, z.fields, { CONTACT_EMAIL: email });
+      Object.keys(fields).forEach(function (k) {
+        var i = doc.createElement('input'); i.type = 'hidden'; i.name = k; i.value = fields[k]; f.appendChild(i);
+      });
+      doc.body.appendChild(f); f.submit();
+      setTimeout(function () { f.remove(); }, 4000);
+    } catch (e) { /* the Switch list still has the sign-up */ }
+  }
   doc.addEventListener('submit', function (e) {
     var form = e.target.closest && e.target.closest('[data-newsletter]');
     if (!form) return;
@@ -57,7 +78,7 @@
       headers: { apikey: cfg.supabaseKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ p_email: email, p_source: location.pathname })
     }).then(function (r) {
-      if (r.ok) { say('Thanks! You\'re on the list.', 'is-done'); input.value = ''; return; }
+      if (r.ok) { sendToZoho(email); say('Thanks! You\'re on the list.', 'is-done'); input.value = ''; return; }
       return r.json().catch(function () { return {}; }).then(function (j) {
         say(j && j.message && r.status < 500 ? j.message : 'Something went wrong. Please try again.', 'is-error');
       });
