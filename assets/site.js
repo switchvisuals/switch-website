@@ -58,12 +58,123 @@
       setTimeout(function () { f.remove(); }, 4000);
     } catch (e) { /* the Switch list still has the sign-up */ }
   }
+  /* Zoho Campaigns' own script runs the footer box, so its checks (CAPTCHA, double opt-in) and
+     confirmation emails behave exactly like Zoho's embed. The box keeps the site's design: the markup
+     below copies the element ids and hidden fields from Zoho's embed code. If Zoho's script can't
+     load, the box falls back to sendToZoho() above. The Switch list in /admin gets every sign-up either way. */
+  var ZOHO_SRC = 'https://ma.zoho.com/js/optin.min.js';
+  var zohoState = 'off'; // off | loading | ready | failed
+  function zohoId() { return cfg.zoho && cfg.zoho.fields && cfg.zoho.fields.zc_formIx; }
+  function hid(name, id, value) {
+    var i = doc.createElement('input'); i.type = 'hidden';
+    if (name) i.name = name; if (id) i.id = id; i.value = value == null ? '' : value; return i;
+  }
+  function zohoize() {
+    var z = cfg.zoho, fx = zohoId();
+    if (!z || !fx || preview) return false;
+    var form = doc.querySelector('form[data-newsletter]');
+    if (!form) return false;
+    if (form.id === 'zcampaignOptinForm') return true;
+    var F = z.fields, sig = form.closest('.news-signup');
+    // containers Zoho looks for
+    var outer = doc.createElement('div'); outer.setAttribute('name', 'signupFormContainer'); outer.className = 'ns-zoho';
+    outer.appendChild(hid(null, 'signupTmplName', 'quick_form_19'));
+    outer.appendChild(hid(null, 'recapThemeOptin', '0'));
+    outer.appendChild(hid(null, 'orgNameFull', 'Switch Visual Production'));
+    var box = doc.createElement('div'); box.id = 'sf' + fx; box.setAttribute('data-type', 'signupform');
+    var custom = doc.createElement('div'); custom.id = 'customForm';
+    var body = doc.createElement('div'); body.setAttribute('name', 'SIGNUP_BODY'); body.className = 'ns-zoho-body';
+    var ok = doc.createElement('div'); ok.id = 'Zc_SignupSuccess'; ok.className = 'ns-zoho-ok'; ok.style.display = 'none';
+    ok.innerHTML = '<span id="signupSuccessMsg">Thanks! Check your inbox to confirm your subscription.</span>';
+    form.parentNode.insertBefore(outer, form);
+    outer.appendChild(box); box.appendChild(custom); custom.appendChild(body); body.appendChild(ok); body.appendChild(form);
+    outer.appendChild(hid(null, 'signupFormType', 'QuickForm_Vertical'));
+    // the form itself, as Zoho's embed has it
+    form.id = 'zcampaignOptinForm'; form.method = 'POST'; form.action = z.action; form.target = '_zcSignup';
+    var email = form.querySelector('input[type=email]');
+    email.type = 'text'; email.setAttribute('inputmode', 'email');
+    email.name = 'CONTACT_EMAIL'; email.id = 'EMBED_FORM_EMAIL_LABEL'; email.setAttribute('changeitem', 'SIGNUP_FORM_FIELD');
+    var lbl = form.querySelector('label[for="ns-email"]'); if (lbl) lbl.setAttribute('for', 'EMBED_FORM_EMAIL_LABEL');
+    var btn = form.querySelector('button');
+    var go = doc.createElement('input'); go.type = 'button'; go.id = 'zcWebOptin'; go.name = 'SIGNUP_SUBMIT_BUTTON'; go.value = btn.textContent;
+    btn.parentNode.replaceChild(go, btn);
+    var hp = form.querySelector('.ns-hp'); if (hp) hp.removeAttribute('name');
+    var msg = form.querySelector('.ns-msg'); if (msg) msg.id = 'errorMsgDiv';
+    [['fieldBorder', null, ''], ['submitType', 'submitType', F.submitType], ['emailReportId', 'emailReportId', F.emailReportId],
+     ['formType', 'formType', F.formType], ['cmpZuid', 'zx', F.zx], [null, 'zcvers', F.zcvers], ['allCheckedListIds', 'oldListIds', F.oldListIds],
+     ['mode', 'mode', F.mode], ['zcld', 'zcld', F.zcld], ['zctd', 'zctd', F.zctd], ['document_domain', null, ''],
+     ['zc_Url', null, z.action.replace(/^https?:\/\//, '').split('/')[0]], ['new_optin_response_in', null, '0'],
+     ['duplicate_optin_response_in', null, '0'], ['zc_trackCode', 'zc_trackCode', F.zc_trackCode], ['zc_formIx', 'zc_formIx', fx],
+     ['viewFrom', null, 'URL_ACTION']].forEach(function (x) { form.appendChild(hid(x[1], x[0], x[2])); });
+    [['dt_CONTACT_EMAIL', '1,true,6,Contact Email,2'], ['dt_FIRSTNAME', '1,false,1,First Name,2'], ['dt_LASTNAME', '1,false,1,Last Name,2']]
+      .forEach(function (x) { var sp = doc.createElement('span'); sp.id = x[0]; sp.style.display = 'none'; sp.textContent = x[1]; form.appendChild(sp); });
+    // Zoho's thank-you popup lives on <body> so page re-renders don't remove it
+    if (!doc.getElementById('zcOptinSuccessPopup')) {
+      var shade = doc.createElement('div'); shade.id = 'zcOptinOverLay'; shade.style.display = 'none';
+      shade.setAttribute('oncontextmenu', 'return false');
+      var pop = doc.createElement('div'); pop.id = 'zcOptinSuccessPopup'; pop.style.display = 'none';
+      pop.innerHTML = '<span id="closeSuccess" role="button" aria-label="Close">&times;</span><div id="zcOptinSuccessPanel"></div>';
+      doc.body.appendChild(shade); doc.body.appendChild(pop);
+    }
+    if (sig) sig.classList.add('is-zoho');
+    return true;
+  }
+  function startZoho() {
+    if (!zohoize() || zohoState !== 'ready' || typeof window.setupSF !== 'function') return;
+    try { window.setupSF('sf' + zohoId(), 'ZCFORMVIEW', false, 'light', false, 'undefined'); }
+    catch (e) { zohoState = 'failed'; }
+  }
+  function loadZoho() {
+    if (preview || !zohoId() || !doc.querySelector('form[data-newsletter]')) return;
+    zohoize();
+    if (zohoState !== 'off') { startZoho(); return; }
+    zohoState = 'loading';
+    var sc = doc.createElement('script'); sc.src = ZOHO_SRC; sc.async = true;
+    sc.onload = function () { zohoState = typeof window.setupSF === 'function' ? 'ready' : 'failed'; startZoho(); };
+    sc.onerror = function () { zohoState = 'failed'; };
+    doc.head.appendChild(sc);
+  }
+  function saveToSwitchList(email) {
+    if (!cfg.supabaseUrl) return;
+    fetch(cfg.supabaseUrl + '/rest/v1/rpc/site_subscribe', {
+      method: 'POST', keepalive: true,
+      headers: { apikey: cfg.supabaseKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_email: email, p_source: location.pathname })
+    }).catch(function () {});
+  }
+  // Zoho's button: when Zoho's script is running, it handles the click; we just copy the address to the Switch list.
+  doc.addEventListener('click', function (e) {
+    var go = e.target.closest && e.target.closest('#zcWebOptin');
+    if (!go) return;
+    var form = go.form;
+    if (zohoState !== 'ready') {
+      // Zoho's script didn't load: use the site's own sign-up (still sends to Zoho)
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (form) form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      return;
+    }
+    var input = form && form.querySelector('#EMBED_FORM_EMAIL_LABEL'), hp = form && form.querySelector('.ns-hp');
+    var email = input ? (input.value || '').trim() : '';
+    if (hp && hp.value) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (EMAIL_RE.test(email) && email.length <= 254) saveToSwitchList(email);
+  }, true);
+
+  // Enter in the email box presses the sign-up button (the form has no submit button in Zoho mode)
+  doc.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || !e.target || e.target.id !== 'EMBED_FORM_EMAIL_LABEL') return;
+    var b = doc.getElementById('zcWebOptin'); if (!b) return;
+    e.preventDefault(); b.click();
+  });
+
   doc.addEventListener('submit', function (e) {
     var form = e.target.closest && e.target.closest('[data-newsletter]');
     if (!form) return;
     e.preventDefault();
     if (preview || form.classList.contains('is-busy')) return;
-    var input = form.querySelector('input[type=email]'), btn = form.querySelector('button'), msg = form.querySelector('.ns-msg');
+    var zbtn = form.querySelector('#zcWebOptin');
+    if (zbtn && zohoState === 'ready') { zbtn.click(); return; }
+    var input = form.querySelector('#EMBED_FORM_EMAIL_LABEL') || form.querySelector('input[type=email]'),
+        btn = zbtn || form.querySelector('button'), msg = form.querySelector('.ns-msg');
     var email = (input.value || '').trim();
     function say(text, state) {
       form.classList.remove('is-error', 'is-done'); if (state) form.classList.add(state);
@@ -138,6 +249,7 @@
     var y = window.scrollY;
     app.innerHTML = SV.renderApp(page, content);
     shown = v;
+    loadZoho();
     var s = SV.seo(page, content);
     doc.title = s.title;
     var m = doc.querySelector('meta[name="description"]');
@@ -232,4 +344,6 @@
     })
     .catch(function () { /* keep the built-in version */ })
     .then(function () { clearTimeout(timer); reveal(); });
+
+  loadZoho();
 })();
