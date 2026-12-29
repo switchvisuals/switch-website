@@ -112,9 +112,9 @@
     return api('/rest/v1/rpc/site_editor_role', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (role) {
-        if (role !== 'super' && role !== 'news') { saveSession(null); throw new Error('This account can sign in, but it isn\'t allowed to edit the website.'); }
+        if (role !== 'super' && role !== 'chief' && role !== 'news') { saveSession(null); throw new Error('This account can sign in, but it isn\'t allowed to edit the website.'); }
         state.role = role;
-        document.body.classList.toggle('role-news', role === 'news');
+        document.body.classList.toggle('role-news', role !== 'super');
         return api('/rest/v1/site_content?select=key,data,updated_at');
       })
       .then(function (r) { if (!r.ok) throw new Error('Couldn\'t load the website content (' + r.status + ').'); return r.json(); })
@@ -125,7 +125,7 @@
         if (missing.length) throw new Error('Some pages have no content yet: ' + missing.map(function (p) { return p.label; }).join(', ') + '.');
         return Promise.all([loadFeed(), loadArticles()]).then(function () {
         $('#login').hidden = true; $('#shell').hidden = false;
-        $('#who').textContent = state.session.email + (state.role === 'news' ? ' (news desk)' : '');
+        $('#who').textContent = state.session.email + (state.role === 'news' ? ' (news desk)' : state.role === 'chief' ? ' (news approver)' : '');
         var fromHash = location.hash.slice(1);
         if (state.role !== 'super') open('newsdesk');
         else open(page(fromHash) || fromHash === 'newsdesk' || fromHash === 'subscribers' ? fromHash : 'home');
@@ -685,7 +685,8 @@
       links: d.links.filter(function (l) { return l.url.trim(); }).map(function (l) { return { label: l.label.trim(), url: l.url.trim() }; }) };
   }
   function draftDirty() { return news.mode === 'form' && news.draft && stable(news.draft) !== news.savedDraft; }
-  function isSuper() { return state.role === 'super'; }
+  // can approve, send back and delete News desk articles (KG and news approvers)
+  function isSuper() { return state.role === 'super' || state.role === 'chief'; }
   function stateOf(a) {
     if (a.status === 'hidden' || a.status === 'review' || a.status === 'returned') return a.status;
     return Date.parse(a.published_at) > Date.now() ? 'scheduled' : 'live';
@@ -748,7 +749,7 @@
       h('h1', { text: 'News desk' }),
       h('p', { class: 'muted', text: isSuper()
         ? 'Articles from writers wait here for your approval before they go on the website. Your own articles publish straight away. The newest live article leads the News page; the next three go in the carousel.'
-        : 'Write articles and submit them for review. KG approves them before they go on the website, and also approves any changes to published articles. You can hide an article to take it off the website.' }),
+        : 'Write articles and submit them for review. KG or Tolu approves them before they go on the website, and also approves any changes to published articles. You can hide an article to take it off the website.' }),
       h('div', { class: 'nd-actions' }, [
         h('button', { type: 'button', class: 'btn-primary', onclick: function () { startArticle(null); } }, ['+ Write a new article']),
         h('a', { class: 'btn-ghost sm dark', href: '/news/', target: '_blank', rel: 'noopener' }, ['View News page'])
@@ -808,7 +809,7 @@
         ])
       ];
       if (a.review_note && (st === 'returned' || isApproved(a))) {
-        var noteKids = [h('b', { text: st === 'returned' ? 'Note from KG: ' : 'Changes not approved: ' }), document.createTextNode(a.review_note)];
+        var noteKids = [h('b', { text: st === 'returned' ? 'Note from the editor: ' : 'Changes not approved: ' }), document.createTextNode(a.review_note)];
         if (isApproved(a) && !sup) noteKids.push(h('button', { type: 'button', class: 'link', onclick: function () { dismissNote(a); } }, ['Dismiss']));
         info.push(h('p', { class: 'nd-note' }, noteKids));
       }
@@ -836,8 +837,8 @@
     }
     var q = {
       hide: (stateOf(a) === 'review' || stateOf(a) === 'returned')
-        ? (isSuper() ? 'Hide "' + a.title + '"? It won\'t be published. You can bring it back or delete it later.' : 'Withdraw "' + a.title + '"? It won\'t be published, and KG can delete it.')
-        : 'Hide "' + a.title + '"?\n\nIt comes off the website straight away. ' + (isSuper() ? 'You can bring it back or delete it later.' : 'Only the super admin can delete it for good or bring it back.'),
+        ? (isSuper() ? 'Hide "' + a.title + '"? It won\'t be published. You can bring it back or delete it later.' : 'Withdraw "' + a.title + '"? It won\'t be published, and KG or Tolu can delete it.')
+        : 'Hide "' + a.title + '"?\n\nIt comes off the website straight away. ' + (isSuper() ? 'You can bring it back or delete it later.' : 'Only KG or Tolu can delete it for good or bring it back.'),
       unhide: 'Put "' + a.title + '" back on the website?',
       'delete': 'Delete "' + a.title + '" for good?\n\nThis can\'t be undone.'
     }[kind];
@@ -884,7 +885,7 @@
       h('h1', { text: formTitle() }),
       h('p', { class: 'muted', text: formIntro() }),
       news.editing && news.editing.review_note && (stateOf(news.editing) === 'returned' || isApproved(news.editing))
-        ? h('p', { class: 'nd-note' }, [h('b', { text: stateOf(news.editing) === 'returned' ? 'Note from KG: ' : 'Last changes not approved: ' }), document.createTextNode(news.editing.review_note)]) : null
+        ? h('p', { class: 'nd-note' }, [h('b', { text: stateOf(news.editing) === 'returned' ? 'Note from the editor: ' : 'Last changes not approved: ' }), document.createTextNode(news.editing.review_note)]) : null
     ]));
     function section(title, hint, fields) {
       var body = h('div', { class: 'sec-body' });
@@ -975,7 +976,7 @@
       }
       rNow.addEventListener('change', syncWhen); rLater.addEventListener('change', syncWhen);
       dt.addEventListener('input', function () { d.publish_local = dt.value; setGoLabel(); draftChanged(); });
-      var nowText = writerMode() ? 'As soon as KG approves it' : news.reviewing ? 'As soon as I approve it' : editing && !unapproved ? 'Publish now' : 'Publish as soon as I press the button';
+      var nowText = writerMode() ? 'As soon as it\'s approved' : news.reviewing ? 'As soon as I approve it' : editing && !unapproved ? 'Publish now' : 'Publish as soon as I press the button';
       var laterText = writerMode() ? (writerSched ? 'Keep it scheduled (you can change the time)' : 'At a set date and time (after approval)') : editing && !unapproved ? 'Keep it scheduled' : 'Schedule for later';
       whenBody = [h('div', { class: 'radios' }, [
         writerSched ? null : h('label', { class: 'radio' }, [rNow, h('span', { text: nowText })]),
@@ -1012,11 +1013,11 @@
       ? 'These are the changes ' + ((a.pending && a.pending.by_email) || 'the writer') + ' wants to make. The live article stays as it is until you approve. You can adjust anything before approving.'
       : 'Check the article in the preview. You can fix anything yourself before approving, or send it back with a note.';
     if (writerMode()) {
-      if (!a) return 'The preview shows exactly how it will look. When you submit, KG reviews it before it goes on the website. Your draft is kept on this device until you submit.';
+      if (!a) return 'The preview shows exactly how it will look. When you submit, KG or Tolu reviews it before it goes on the website. Your draft is kept on this device until you submit.';
       if (isApproved(a)) return a.pending
-        ? 'You have changes waiting for KG\'s approval. Edit them here; the article on the website stays as it is until they\'re approved.'
-        : 'Small fixes (typos, a few words) go live straight away. Bigger changes, or new pictures or links, go to KG for approval first, and the website keeps the current version until then.';
-      return 'The preview shows your changes. Resubmit and KG will review it again.';
+        ? 'You have changes waiting for approval. Edit them here; the article on the website stays as it is until they\'re approved.'
+        : 'Small fixes (typos, a few words) go live straight away. Bigger changes, or new pictures or links, go to KG or Tolu for approval first, and the website keeps the current version until then.';
+      return 'The preview shows your changes. Resubmit and KG or Tolu will review it again.';
     }
     return a ? 'The preview shows your changes. They go live when you press Save changes.' : 'The preview shows exactly how it will look. Your draft is kept on this device until you publish or schedule it.';
   }
@@ -1071,7 +1072,7 @@
       } else if (editing || reviewing) p.publish_at = new Date().toISOString();
     }
     var msg;
-    if (writer) msg = !editing ? 'Submit "' + p.title + '" to KG for review?' + (when ? ' You asked for it to go live ' + whenText(when.toISOString()) + '.' : '') : null;
+    if (writer) msg = !editing ? 'Submit "' + p.title + '" to KG or Tolu for review?' + (when ? ' You asked for it to go live ' + whenText(when.toISOString()) + '.' : '') : null;
     else if (reviewing) msg = released ? 'Approve these changes? They go live straight away.' : when ? 'Approve "' + p.title + '" and schedule it for ' + whenText(when.toISOString()) + '?' : 'Approve "' + p.title + '" and publish it now?';
     else msg = when ? 'Schedule "' + p.title + '" to go live ' + whenText(when.toISOString()) + '?' :
       (!released ? 'Publish "' + p.title + '" now? It goes live on the News page straight away.' : null);
@@ -1087,8 +1088,8 @@
           var id = row && row.id;
           return loadArticles().then(function () {
             var now = news.list.filter(function (x) { return x.id === id; })[0];
-            if (!wasApproved) toast('Sent to KG for review. You\'ll see it under "Waiting for approval".', 'ok');
-            else if (now && now.pending) toast('That\'s more than a small fix, so it\'s gone to KG for approval. The live article stays as it is until then.', 'ok');
+            if (!wasApproved) toast('Sent to KG or Tolu for review. You\'ll see it under "Waiting for approval".', 'ok');
+            else if (now && now.pending) toast('That\'s more than a small fix, so it\'s gone to KG or Tolu for approval. The live article stays as it is until then.', 'ok');
             else toast('Fixed. It\'s live at ' + location.host + '/news/' + row.slug + '/', 'ok');
           });
         }
