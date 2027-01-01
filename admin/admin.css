@@ -231,3 +231,11 @@ a.btn-sm{display:inline-flex;align-items:center;text-decoration:none;color:var(-
 .nd-note .link{margin-left:8px}
 .ed-head .nd-note{margin-top:10px}
 .btn-sm.go{background:var(--ink);color:#fff;border-color:var(--ink)}
+
+/* photos: up to 10, placed in the text */
+.pic-slot .lbl{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.pic-where{font-weight:400;font-size:13px;color:var(--muted)}
+.pic-where.on{color:#1f7a3a}
+.pic-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.pic-tools .btn-sm[disabled]{opacity:.35;cursor:default}
+.pic-add{background:#fafafa;border-radius:10px;padding:14px!important;border-top:0!important;margin-top:8px}

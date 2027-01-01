@@ -285,8 +285,11 @@
     try { return d.toLocaleDateString('en-GB', { timeZone: 'Africa/Lagos', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); }
     catch (e) { return shortDate(iso); }
   }
+  // "[photo 3]" on a line of its own places photo 3 there in an article
+  var PHOTO_MARK = /^\[(?:photo|picture)\s*(\d{1,2})\]$/i;
+  var PHOTO_MARKS = /\[(?:photo|picture)\s*\d{1,2}\]/gi;
   function plain(s) {
-    return String(s || '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*#>]/g, '').replace(/^\s*-\s+/gm, '').replace(/\s+/g, ' ').trim();
+    return String(s || '').replace(PHOTO_MARKS, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*#>]/g, '').replace(/^\s*-\s+/gm, '').replace(/\s+/g, ' ').trim();
   }
   function readTime(a) {
     var words = plain(a.body).split(' ').filter(Boolean).length;
@@ -310,11 +313,13 @@
   }
 
   // Write-up formatting: paragraphs, "## Subheading", "> pull quote", "- list item", plus **bold**, *italic*, [link](url)
-  function bodyBlocks(s) {
+  function bodyBlocks(s, photo) {
     var out = [];
     String(s == null ? '' : s).replace(/\r/g, '').split(/\n\s*\n/).forEach(function (chunk) {
       chunk = chunk.replace(/^\n+|\s+$/g, '');
       if (!chunk.trim()) return;
+      var pm = photo && chunk.trim().match(PHOTO_MARK);
+      if (pm) { var fig = photo(Number(pm[1])); if (fig) out.push(fig); return; }
       if (/^#{2,3}\s+/.test(chunk)) { out.push('<h3 class="art-sub">' + inline(chunk.replace(/^#{2,3}\s+/, '')) + '</h3>'); return; }
       if (/^>\s?/.test(chunk)) {
         var q = chunk.split('\n').map(function (l) { return l.replace(/^>\s?/, ''); }).join(' ');
@@ -345,12 +350,22 @@
     opts = opts || {};
     var imgs = list(a.images).filter(function (i) { return i && i.url; });
     var links = list(a.links).filter(function (l) { return l && l.url; });
-    var blocks = bodyBlocks(a.body);
-    // pictures 2 and 3 sit inside the story; picture 1 leads it
-    var slots = [2, 5];
-    for (var k = imgs.length - 1; k >= 1; k--) {
-      var at = Math.min(slots[k - 1], blocks.length);
-      blocks.splice(at, 0, figure(imgs[k], 'inline'));
+    // Photo 1 is the cover at the top. A line "[photo N]" in the text puts photo N there
+    // (photo 1 too, in which case it isn't repeated at the top). Photos not placed in the text go
+    // at the end; an article with no photo lines at all spreads them through the story.
+    var placed = {};
+    var blocks = bodyBlocks(a.body, function (n) {
+      var im = imgs[n - 1];
+      if (!im || placed[n]) return '';
+      placed[n] = true;
+      return figure(im, 'inline');
+    });
+    var usesMarks = PHOTO_MARKS.test(String(a.body || '')); PHOTO_MARKS.lastIndex = 0;
+    if (!usesMarks) {
+      // one photo after every 3 blocks of text, in order (same spots as before for photos 2 and 3)
+      for (var k = 1; k < imgs.length; k++) blocks.splice(Math.min(2 + 4 * (k - 1), blocks.length), 0, figure(imgs[k], 'inline'));
+    } else {
+      for (var j = 1; j < imgs.length; j++) if (!placed[j + 1]) blocks.push(figure(imgs[j], 'inline'));
     }
     var firstP = blocks.findIndex ? blocks.findIndex(function (b) { return b.indexOf('<p>') === 0; }) : 0;
     if (firstP >= 0 && blocks[firstP]) blocks[firstP] = blocks[firstP].replace('<p>', '<p class="dropcap">');
@@ -367,7 +382,7 @@
           '<button type="button" class="art-share" data-share="' + esc(url) + '" data-title="' + esc(a.title) + '">' + SHARE + 'Share</button>' +
         '</div>' +
       '</header>' +
-      (imgs[0] ? figure(imgs[0], 'lead-fig', true) : '') +
+      (imgs[0] && !placed[1] ? figure(imgs[0], 'lead-fig', true) : '') +
       '<div class="art-body">' + blocks.join('\n') + '</div>' +
       (links.length ? '<aside class="art-links"><h3>Further reading</h3><ul>' + links.map(function (l) {
         return '<li><a ' + linkAttrs(l.url) + '>' + esc(l.label || l.url) + '</a></li>';

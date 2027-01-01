@@ -662,9 +662,34 @@
   var news = { list: [], mode: 'list', draft: null, editingId: null, savedDraft: null, busy: false };
   var DRAFT_KEY = 'sv-news-draft';
 
+  var MAX_PHOTOS = 10;
+  var MARK_RE = /^\[(?:photo|picture)\s*(\d{1,2})\]$/gim;
+  function photoLine(n) { return '[photo ' + n + ']'; }
+  // renumber "[photo N]" lines after photos are removed or reordered; map(n) returns the new number or 0 to drop the line
+  function renumberMarks(body, map) {
+    return String(body || '').replace(MARK_RE, function (m, n) { var k = map(Number(n)); return k ? photoLine(k) : '\u0000'; })
+      .replace(/\n*\u0000\n*/g, '\n\n').replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n');
+  }
+  function placedPhotos(body) {
+    var on = {}; String(body || '').replace(MARK_RE, function (m, n) { on[Number(n)] = true; return m; }); return on;
+  }
+  // put "[photo n]" after the paragraph the cursor is in (so text is never split)
+  function insertPhotoMark(n) {
+    var ta = news.bodyTa, d = news.draft; if (!ta || !d) return;
+    var v = ta.value, at = news.bodyCaret != null ? Math.min(news.bodyCaret, v.length) : v.length;
+    var end = v.indexOf('\n\n', at); if (end < 0) end = v.length;
+    var before = v.slice(0, end).replace(/\s+$/, ''), after = v.slice(end).replace(/^\s+/, '');
+    var line = photoLine(n);
+    ta.value = (before ? before + '\n\n' : '') + line + (after ? '\n\n' + after : '');
+    var pos = (before ? before.length + 2 : 0) + line.length;
+    ta.focus(); ta.setSelectionRange(pos, pos); news.bodyCaret = pos;
+    ta.dispatchEvent(new Event('input'));
+    toast('Photo ' + n + ' placed in the text. Move the ' + line + ' line to move the photo.', 'ok');
+  }
+
   function blankDraft() {
     return { kicker: '', title: '', dek: '', byline: '', body: '', seo_title: '', seo_description: '', when: 'now', publish_local: '',
-      images: [{ url: '', caption: '', ratio: null }, { url: '', caption: '', ratio: null }, { url: '', caption: '', ratio: null }],
+      images: [],
       links: [{ label: '', url: '' }, { label: '', url: '' }, { label: '', url: '' }] };
   }
   function draftFrom(a, usePending) {
@@ -674,7 +699,8 @@
     if (st === 'scheduled') t = (pend && pend.publish_at) || a.published_at;
     if (st === 'review' || st === 'returned') t = a.requested_publish_at;
     if (t) { d.when = 'schedule'; d.publish_local = toLocalInput(t); }
-    (src.images || []).slice(0, 3).forEach(function (im, i) { d.images[i] = { url: im.url || '', caption: im.caption || '', ratio: im.ratio || null }; });
+    d.images = (src.images || []).filter(function (im) { return im && im.url; }).slice(0, MAX_PHOTOS)
+      .map(function (im) { return { url: im.url, caption: im.caption || '', ratio: im.ratio || null }; });
     (src.links || []).slice(0, 3).forEach(function (l, i) { d.links[i] = { label: l.label || '', url: l.url || '' }; });
     return d;
   }
@@ -853,6 +879,7 @@
   function startArticle(a, review) {
     news.editingId = a ? a.id : null;
     news.reviewing = !!(a && review && isSuper());
+    news.bodyCaret = null;
     if (a) news.draft = draftFrom(a, !!a.pending && (news.reviewing || !isSuper()));
     else {
       var saved = null;
@@ -901,7 +928,11 @@
       var wrap = h('div', { class: 'field' + (opts.big ? ' field-big' : '') });
       el.addEventListener('input', function () { obj[k] = el.value; validate(wrap, { required: opts.required }, el.value); draftChanged(); });
       wrap.append(h('label', { for: id, class: 'lbl', text: label }));
-      if (opts.toolbar) wrap.append(articleToolbar(el));
+      if (opts.toolbar) {
+        news.bodyTa = el;
+        ['keyup', 'click', 'select', 'input'].forEach(function (ev) { el.addEventListener(ev, function () { news.bodyCaret = el.selectionEnd; }); });
+        wrap.append(articleToolbar(el));
+      }
       wrap.append(el);
       if (opts.hint) wrap.append(h('p', { class: 'hint', text: opts.hint }));
       if (opts.required) validate(wrap, { required: true }, el.value);
@@ -915,19 +946,49 @@
     ]));
     root.appendChild(section('Write-up', 'Leave an empty line between paragraphs. The first letter of the story becomes a large drop cap.', [
       txt(d, 'body', 'Article text', { rows: 16, required: true, toolbar: true, max: 40000,
-        hint: 'Buttons: B bold · I italic · Link · Subheading · Quote (a large pull quote) · List.' })
+        hint: 'Buttons: B bold · I italic · Link · Subheading · Quote (a large pull quote) · List · Photo (puts a photo after the paragraph you\'re in).' })
     ]));
+    var onPage = placedPhotos(d.body);
+    function redraw() { openNewsDesk('form'); draftChanged(true); }
+    function move(i, dir) {
+      var j = i + dir; if (j < 0 || j >= d.images.length) return;
+      var t = d.images[i]; d.images[i] = d.images[j]; d.images[j] = t;
+      d.body = renumberMarks(d.body, function (n) { return n === i + 1 ? j + 1 : n === j + 1 ? i + 1 : n; });
+      redraw();
+    }
     var picFields = d.images.map(function (im, i) {
-      var wrap = h('div', { class: 'pic-slot' });
-      var label = h('p', { class: 'lbl', text: i === 0 ? 'Main picture (top of the article)' : 'Picture ' + (i + 1) + ' (inside the story)' });
+      var n = i + 1, wrap = h('div', { class: 'pic-slot' });
+      var where = n === 1 && !onPage[1] ? 'Cover: shown at the top, in the carousel and in link previews'
+        : onPage[n] ? 'In the text, where the ' + photoLine(n) + ' line is' : 'Not placed yet: shows at the end of the article';
+      var label = h('p', { class: 'lbl' }, [h('span', { text: 'Photo ' + n }), h('span', { class: 'pic-where' + (onPage[n] || n === 1 ? ' on' : ''), text: where })]);
       var f = { k: 'url', type: 'image', ratioKey: 'ratio', folder: 'news' };
       var imgWrap = h('div', { class: 'field' });
-      var rm = h('button', { type: 'button', class: 'link', hidden: !im.url, onclick: function () { im.url = ''; im.ratio = null; im.caption = ''; openNewsDesk('form'); draftChanged(true); } }, ['Remove picture']);
-      imageField(im, f, sec, 'pic' + i + '-' + (++fid), label, imgWrap, function () { rm.hidden = false; draftChanged(true); });
-      wrap.append(imgWrap, txt(im, 'caption', 'Caption (optional)', { max: 300 }), rm);
+      imageField(im, f, sec, 'pic' + i + '-' + (++fid), label, imgWrap, function () { draftChanged(true); });
+      var tools = h('div', { class: 'pic-tools' }, [
+        h('button', { type: 'button', class: 'btn-sm', onclick: function () { insertPhotoMark(n); openNewsDesk('form'); } }, [onPage[n] ? 'Put in text again' : 'Put in text']),
+        h('button', { type: 'button', class: 'btn-sm', disabled: i === 0, title: 'Move up', 'aria-label': 'Move photo ' + n + ' up', onclick: function () { move(i, -1); } }, ['\u2191']),
+        h('button', { type: 'button', class: 'btn-sm', disabled: i === d.images.length - 1, title: 'Move down', 'aria-label': 'Move photo ' + n + ' down', onclick: function () { move(i, 1); } }, ['\u2193']),
+        h('button', { type: 'button', class: 'link', onclick: function () {
+          if (onPage[n] && !confirm('Remove photo ' + n + '? Its place in the text goes too, and later photos are renumbered.')) return;
+          d.images.splice(i, 1);
+          d.body = renumberMarks(d.body, function (k) { return k === n ? 0 : k > n ? k - 1 : k; });
+          redraw();
+        } }, ['Remove'])
+      ]);
+      wrap.append(imgWrap, txt(im, 'caption', 'Caption (optional)', { max: 300 }), tools);
       return wrap;
     });
-    root.appendChild(section('Pictures (up to 3, optional)', 'Large photos are resized for you.', picFields));
+    if (d.images.length < MAX_PHOTOS) {
+      var fresh = { url: '', caption: '', ratio: null }, addWrap = h('div', { class: 'field' });
+      imageField(fresh, { k: 'url', type: 'image', ratioKey: 'ratio', folder: 'news' }, sec, 'picnew-' + (++fid),
+        h('p', { class: 'lbl', text: d.images.length ? 'Add photo ' + (d.images.length + 1) : 'Add the cover photo' }), addWrap,
+        function () { if (fresh.url) { d.images.push(fresh); redraw(); } });
+      picFields.push(h('div', { class: 'pic-slot pic-add' }, [addWrap]));
+    }
+    // the Photo button in the text toolbar lists these
+    news.photoCount = d.images.length;
+    root.appendChild(section('Photos (' + d.images.length + ' of ' + MAX_PHOTOS + ', optional)',
+      'Photo 1 is the cover. To put a photo inside the story, click in the paragraph it should follow, then press Put in text (or use the Photo button above the text). A line like ' + photoLine(2) + ' appears: move that line to move the photo. Photos you don\'t place appear at the end. Large photos are resized for you.', picFields));
     var linkFields = d.links.map(function (l, i) {
       return h('div', { class: 'link-slot' }, [
         txt(l, 'label', 'Link ' + (i + 1) + ' text', { placeholder: 'e.g. Watch the trailer', max: 120 }),
@@ -1049,7 +1110,15 @@
       } }, ['Link']),
       h('button', { type: 'button', title: 'Subheading', onclick: function () { block('## ', 'Subheading'); } }, ['Subheading']),
       h('button', { type: 'button', title: 'Pull quote', onclick: function () { block('> ', 'A line worth quoting'); } }, ['Quote']),
-      h('button', { type: 'button', title: 'Bulleted list', onclick: function () { block('- ', 'List item'); } }, ['List'])
+      h('button', { type: 'button', title: 'Bulleted list', onclick: function () { block('- ', 'List item'); } }, ['List']),
+      h('button', { type: 'button', title: 'Put a photo after this paragraph', onclick: function () {
+        var c = news.photoCount || 0;
+        if (!c) { toast('Add photos in the Photos section below first.', 'error'); return; }
+        var n = c === 1 ? 1 : Number(prompt('Which photo? (1 to ' + c + ')', String(Math.min(c, 2))));
+        if (!n) return;
+        if (n < 1 || n > c || n !== Math.floor(n)) { toast('Pick a photo number from 1 to ' + c + '.', 'error'); return; }
+        news.bodyCaret = ta.selectionEnd; insertPhotoMark(n); openNewsDesk('form');
+      } }, ['Photo'])
     ]);
   }
 
